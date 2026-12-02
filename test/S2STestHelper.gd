@@ -10,6 +10,7 @@ var ids: Dictionary = {}
 
 var _pass_count: int = 0
 var _fail_count: int = 0
+var _test_count: int = 0
 var _current_suite: String = ""
 var _current_test: String = ""
 var _failed_tests: Array = []
@@ -51,6 +52,7 @@ func begin_suite(suite_name: String) -> void:
 
 func begin_test(test_name: String) -> void:
 	_current_test = test_name
+	_test_count += 1
 	print("  [TEST] %s" % test_name)
 
 func _fail_key() -> String:
@@ -91,8 +93,13 @@ func _response_detail(response: Dictionary, status: int) -> String:
 		return ""
 	return "\n    [reason_code=%d] %s" % [reason, msg.left(120).replace("\n", " ")]
 
+# Counts tests (begin_test calls), not assertions, so it matches the other S2S suites.
+func summary_line() -> String:
+	var failed := _failed_tests.size()
+	return "%d tests, %d passed, %d failed (%d assertions)" % [_test_count, _test_count - failed, failed, _pass_count + _fail_count]
+
 func print_summary() -> void:
-	print("\n=== Test Summary: %d passed, %d failed ===" % [_pass_count, _fail_count])
+	print("\n=== Test Summary: %s ===" % summary_line())
 	if _failed_tests.size() > 0:
 		print("\nFailed tests:")
 		for t in _failed_tests:

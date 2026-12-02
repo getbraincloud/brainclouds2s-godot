@@ -2,8 +2,8 @@
 extends RefCounted
 
 func run(t: S2STestHelper) -> void:
-	await test_auth_fails_with_wrong_secret(t)
-	await test_request_fails_when_not_authenticated(t)
+	await test_auth_fails(t)
+	await test_successive_calls_fail(t)
 
 func _create_bad_secret_context(t: S2STestHelper) -> S2SContext:
 	var ctx := S2SContext.create(
@@ -17,8 +17,8 @@ func _create_bad_secret_context(t: S2STestHelper) -> S2SContext:
 	ctx.set_log_enabled(true)
 	return ctx
 
-func test_auth_fails_with_wrong_secret(t: S2STestHelper) -> void:
-	t.begin_test("test_auth_fails_with_wrong_secret")
+func test_auth_fails(t: S2STestHelper) -> void:
+	t.begin_test("test_auth_fails")
 	var ctx := _create_bad_secret_context(t)
 
 	var result := await ctx.authenticate()
@@ -28,15 +28,17 @@ func test_auth_fails_with_wrong_secret(t: S2STestHelper) -> void:
 
 	ctx.queue_free()
 
-func test_request_fails_when_not_authenticated(t: S2STestHelper) -> void:
-	t.begin_test("test_request_fails_when_not_authenticated")
+func test_successive_calls_fail(t: S2STestHelper) -> void:
+	t.begin_test("test_successive_calls_fail")
 	var ctx := _create_bad_secret_context(t)
 	await ctx.authenticate()
 
 	var results: Array = []
 	for i in range(5):
-		results.append(await ctx.request({"service": "time", "operation": "READ", "data": {}}))
+		await ctx.request({"service": "time", "operation": "READ", "data": {}},
+			func(r: Dictionary) -> void: results.append(r))
 
+	t.expect_eq(results.size(), 5, "every request should call back")
 	var success_count := 0
 	for r in results:
 		if int(r.get("status", 0)) == 200:

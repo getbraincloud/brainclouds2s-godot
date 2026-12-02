@@ -3,20 +3,20 @@
 extends SceneTree
 
 const TEST_FILES := [
-	# Offline suites first — they need no credentials, so a broken ids.cfg shows up as
-	# network failures further down rather than masking these.
+	# Catalogue order (scripts/s2slibs/README.md). Offline groups (create_context, logging, prl) need no credentials.
 	"res://test/create_context_test.gd",
-	"res://test/secret_obfuscation_test.gd",
-	"res://test/bad_requests_test.gd",
-	"res://test/bad_server_secret_test.gd",
 	"res://test/valid_context_test.gd",
 	"res://test/auto_auth_test.gd",
-	"res://test/callback_test.gd",
+	"res://test/bad_server_secret_test.gd",
+	"res://test/bad_requests_test.gd",
+	"res://test/session_expiry_test.gd",
+	"res://test/callbacks_test.gd",
 	"res://test/sync_test.gd",
-	"res://test/run_with_timeout_test.gd",
+	"res://test/heartbeat_test.gd",
+	"res://test/rtt_test.gd",
 	"res://test/global_file_v3_test.gd",
 	"res://test/prl_test.gd",
-	"res://test/rtt_test.gd",
+	"res://test/logging_test.gd",
 ]
 
 var _helper: S2STestHelper = null
@@ -53,7 +53,7 @@ func _run_tests() -> void:
 	_helper.print_summary()
 	var total_fail: int = _helper._fail_count
 
-	print("\n=== TOTAL: %d passed, %d failed ===" % [_helper._pass_count, total_fail])
+	print("\n=== TOTAL: %s ===" % _helper.summary_line())
 	quit(1 if total_fail > 0 else 0)
 
 func _run_file(path: String) -> void:

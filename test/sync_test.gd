@@ -8,10 +8,10 @@
 extends RefCounted
 
 func run(t: S2STestHelper) -> void:
-	await test_await_returns_result_directly(t)
+	await test_request(t)
 
-func test_await_returns_result_directly(t: S2STestHelper) -> void:
-	t.begin_test("test_await_returns_result_directly")
+func test_request(t: S2STestHelper) -> void:
+	t.begin_test("test_request")
 	var ctx := t.create_context()
 
 	var auth_result := await ctx.authenticate()

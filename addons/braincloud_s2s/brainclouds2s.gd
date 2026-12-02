@@ -23,8 +23,10 @@ const DEFAULT_S2S_URL := "https://api.braincloudservers.com/s2sdispatcher"
 const SERVER_SESSION_EXPIRED := 40365
 const HEARTBEAT_INTERVAL_SECS := 60.0 * 30.0
 const MAX_REAUTH_RETRIES := 3
+const CLIENT_NETWORK_ERROR := 900
+const INVALID_RESPONSE := 40002
 
-const SENSITIVE_KEYS := ["secretKey", "serverSecret", "ApiKey", "secret", "token", "X-RTT-SECRET"]
+const SENSITIVE_KEYS := ["secretKey", "serverSecret", "ApiKey", "secret", "token", "X-RTT-SECRET", "sessionId"]
 
 enum State { DISCONNECTED, AUTHENTICATING, CONNECTED }
 
@@ -41,6 +43,9 @@ var _show_secret_logs: bool = false
 var _retry_count: int = 0
 var _busy: bool = false
 var _heartbeat_timer: Timer = null
+# Bumped when a failed re-auth fails the queue; waiters queued before it get _flush_result.
+var _flush_gen: int = 0
+var _flush_result: Dictionary = {}
 
 # Keep-alive transport. 
 var _http: HTTPClient = null
@@ -141,14 +146,11 @@ func disable_rtt() -> void:
 		_rtt.disable()
 
 func disconnect_context() -> void:
-	_stop_heartbeat()
+	_reset_session()
 	_http_close()
 	if _rtt != null:
 		_rtt.disable()
-	_state = State.DISCONNECTED
 	_retry_count = 0
-	_packet_id = 0
-	_session_id = ""
 
 ## Authenticate with brainCloud. Must be called (and awaited/succeed) before request()
 ## unless `auto_auth` was passed to create().
@@ -166,34 +168,62 @@ func authenticate(callback: Callable = Callable()) -> Dictionary:
 	return result
 
 ## Send an S2S request, e.g. { "service": "globalFileV3", "operation": "SYS_GET_FILE_INFO", "data": {...} }.
+## If a request sent with a session gets SERVER_SESSION_EXPIRED, it re-authenticates and resends, up to MAX_REAUTH_RETRIES times.
 func request(data: Dictionary, callback: Callable = Callable()) -> Dictionary:
+	var gen := _flush_gen
 	while _busy:
 		await _turn_available
+		# Queued behind a request whose re-auth failed: fail with that result.
+		if gen != _flush_gen:
+			_invoke(callback, _flush_result)
+			return _flush_result
 	_busy = true
 
+	var result := {}
+	var auth_failed := false
 	if _state == State.DISCONNECTED and _auto_auth:
-		await _authenticate_internal()
+		result = await _authenticate_internal()
+		auth_failed = not _is_ok(result)
 
-	var result := await _send_request(data)
-
-	if int(result.get("status", -1)) != 200 \
-			and int(result.get("reason_code", 0)) == SERVER_SESSION_EXPIRED \
-			and _retry_count < MAX_REAUTH_RETRIES:
-		_retry_count += 1
-		_stop_heartbeat()
-		_state = State.DISCONNECTED
-		_packet_id = 0
-		_session_id = ""
-		await _authenticate_internal()
-		result = await _send_request(data)
-	else:
-		_retry_count = 0
+	if not auth_failed:
+		# Only a request sent with a session can recover; a manual context before authenticate() just fails.
+		var with_session := not _session_id.is_empty()
+		var response := await _send_request(data)
+		while with_session and _is_session_expired(response) and _retry_count < MAX_REAUTH_RETRIES:
+			_retry_count += 1
+			_reset_session()
+			result = await _authenticate_internal()
+			if not _is_ok(result):
+				auth_failed = true
+				break
+			response = await _send_request(data)
+		if not auth_failed:
+			result = _first_message(response)
+	_retry_count = 0
 
 	_busy = false
+	if auth_failed:
+		_flush_result = result
+		_flush_gen += 1
 	_turn_available.emit()
 
 	_invoke(callback, result)
 	return result
+
+## True when the message (or, with none, the packet) is a SERVER_SESSION_EXPIRED failure.
+static func _is_session_expired(response: Dictionary) -> bool:
+	var message := _first_message(response)
+	return int(message.get("status", 200)) != 200 \
+			and int(message.get("reason_code", 0)) == SERVER_SESSION_EXPIRED
+
+static func _is_ok(message: Dictionary) -> bool:
+	return int(message.get("status", 0)) == 200
+
+func _reset_session() -> void:
+	_stop_heartbeat()
+	_state = State.DISCONNECTED
+	_packet_id = 0
+	_session_id = ""
 
 func _authenticate_internal() -> Dictionary:
 	_state = State.AUTHENTICATING
@@ -216,7 +246,7 @@ func _authenticate_internal() -> Dictionary:
 	var response := await _post(packet)
 	var message := _first_message(response)
 
-	if int(message.get("status", 0)) == 200:
+	if _is_ok(message):
 		_state = State.CONNECTED
 		_packet_id = int(response.get("packetId", 0)) + 1
 		_session_id = String(message.get("data", {}).get("sessionId", ""))
@@ -234,10 +264,9 @@ func _send_request(data: Dictionary) -> Dictionary:
 	}
 	_packet_id += 1
 
-	var response := await _post(packet)
-	return _first_message(response)
+	return await _post(packet)
 
-func _first_message(response: Dictionary) -> Dictionary:
+static func _first_message(response: Dictionary) -> Dictionary:
 	var responses: Array = response.get("messageResponses", [])
 	if responses.size() > 0:
 		return responses[0]
@@ -249,26 +278,29 @@ func _post(packet: Dictionary) -> Dictionary:
 	if _log_enabled:
 		print("[S2S SEND %s] %s" % [_app_id, body if _show_secret_logs else redact(body)])
 
-	var headers := PackedStringArray(["Content-Type: application/json"])
-	var text := await _send_over_shared_connection(headers, body.to_utf8_buffer(), true)
+	var text := await _transport(body)
 	if text.is_empty():
-		# Either a transport failure (already logged) or a genuinely empty body; both
-		# end up as an empty result below.
-		return {}
+		# Transport failure (already logged) or an empty body.
+		return _error(CLIENT_NETWORK_ERROR, CLIENT_NETWORK_ERROR, "Network error")
 
 	if _log_enabled:
 		print("[S2S RECV %s] %s" % [_app_id, text if _show_secret_logs else redact(text)])
-
-	if text.is_empty():
-		return {}
 
 	var json := JSON.new()
 	if json.parse(text) != OK or typeof(json.get_data()) != TYPE_DICTIONARY:
 		if _log_enabled:
 			print("[S2S Error parsing response data %s]" % _app_id)
-		return {}
+		return _error(CLIENT_NETWORK_ERROR, INVALID_RESPONSE, "Invalid response")
 
 	return json.get_data()
+
+# Sends one packet body and returns the raw response text. Tests override this to feed canned responses.
+func _transport(body: String) -> String:
+	var headers := PackedStringArray(["Content-Type: application/json"])
+	return await _send_over_shared_connection(headers, body.to_utf8_buffer(), true)
+
+static func _error(status: int, reason_code: int, message: String) -> Dictionary:
+	return {"status": status, "reason_code": reason_code, "severity": "ERROR", "status_message": message}
 
 # ── Keep-alive transport ────────────────────────────────────────────────────
 
@@ -363,6 +395,7 @@ func _send_over_shared_connection(headers: PackedStringArray, body_bytes: Packed
 			await get_tree().process_frame
 
 	return chunks.get_string_from_utf8()
+
 func _start_heartbeat() -> void:
 	_stop_heartbeat()
 	_heartbeat_timer = Timer.new()

@@ -1,44 +1,71 @@
-# Copyright 2026 bitHeads, Inc. All Rights Reserved.
 extends RefCounted
 
-const CONNECT_TIMEOUT_SECS := 15.0
+const TIMEOUT_SECS := 15.0
 
 func run(t: S2STestHelper) -> void:
-	await test_enable_rtt_and_receive_raw_message(t)
+	await test_enable_and_receive(t)
+	await test_disable(t)
 
-func test_enable_rtt_and_receive_raw_message(t: S2STestHelper) -> void:
-	t.begin_test("test_enable_rtt_and_receive_raw_message")
+## Joins a system chat channel, posts to it, and waits for the INCOMING on the raw callback.
+func test_enable_and_receive(t: S2STestHelper) -> void:
+	t.begin_test("test_enable_and_receive")
 	var ctx := t.create_context()
 	await ctx.authenticate()
 
 	var rtt := ctx.get_rtt_service()
-
 	var received: Array = []
-	rtt.register_raw_callback(func(msg: Dictionary): received.append(msg))
+	rtt.register_raw_callback(func(msg: Dictionary) -> void: received.append(msg))
 
 	rtt.enable()
-	var connected := await _wait_for(func(): rtt.poll(); return rtt.is_enabled(), CONNECT_TIMEOUT_SECS)
-	t.expect_true(connected, "RTT should connect within %ds" % int(CONNECT_TIMEOUT_SECS))
+	var connected := await _wait_for(func() -> bool: rtt.poll(); return rtt.is_enabled())
+	t.expect_true(connected, "RTT should connect within %ds" % int(TIMEOUT_SECS))
 
 	if connected:
-		t.expect_true(rtt.is_enabled(), "is_enabled() should be true once connected")
-
-		# Registering for our own profile-level events triggers no traffic in a fresh
-		# test app; just confirm poll() keeps running without error for a couple of
-		# ticks so the heartbeat/dispatch path is exercised.
-		for i in range(3):
+		var channel_id := "%s:sy:mysyschannel" % ctx.get_app_id()
+		t.expect_status_ok(await ctx.get_chat_service().sys_channel_connect(channel_id, 10))
+		t.expect_status_ok(await ctx.request({
+			"service": "chat",
+			"operation": "SYS_POST_CHAT_MESSAGE",
+			"data": {
+				"channelId": channel_id,
+				"content": {"text": "Hello World", "custom": {"somethingCustom": "wow"}},
+				"recordInHistory": false,
+				"from": {"name": "Homer", "pic": "http://www.simpsons.test/homer.jpg"},
+			},
+		}))
+		var got := await _wait_for(func() -> bool:
 			rtt.poll()
-			await Engine.get_main_loop().process_frame
+			for m in received:
+				if String(m.get("service", "")) == "chat" and String(m.get("operation", "")) == "INCOMING":
+					return true
+			return false)
+		t.expect_true(got, "should receive the chat message over RTT")
 
 	rtt.disable()
 	t.expect_false(rtt.is_enabled(), "disable() should leave RTT disabled")
 
 	ctx.queue_free()
 
-## Repeatedly calls `predicate` (which should also do any per-tick polling it needs)
-## once per frame until it returns true or `timeout_secs` elapses.
-func _wait_for(predicate: Callable, timeout_secs: float) -> bool:
-	var deadline := Time.get_ticks_msec() + int(timeout_secs * 1000.0)
+func test_disable(t: S2STestHelper) -> void:
+	t.begin_test("test_disable")
+	var ctx := t.create_context()
+	await ctx.authenticate()
+	var rtt := ctx.get_rtt_service()
+
+	ctx.enable_rtt()
+	t.expect_true(await _wait_for(func() -> bool: rtt.poll(); return rtt.is_enabled()), "RTT should connect")
+
+	ctx.disable_rtt()
+	t.expect_false(rtt.is_enabled(), "disable should close the connection")
+
+	ctx.enable_rtt()
+	t.expect_true(await _wait_for(func() -> bool: rtt.poll(); return rtt.is_enabled()), "RTT should reconnect after disable")
+
+	ctx.disable_rtt()
+	ctx.queue_free()
+
+func _wait_for(predicate: Callable) -> bool:
+	var deadline := Time.get_ticks_msec() + int(TIMEOUT_SECS * 1000.0)
 	while Time.get_ticks_msec() < deadline:
 		if predicate.call():
 			return true
