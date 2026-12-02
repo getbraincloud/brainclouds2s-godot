@@ -2,8 +2,6 @@
 extends RefCounted
 
 const ROOT := "s2s_test_folder"
-const FOLDER := "s2s_test_folder_godot"
-const RENAMED := "s2s_test_folder_godot_renamed"
 const FILE := "s2s_test_file.txt"
 
 var _ctx: S2SContext
@@ -11,12 +9,14 @@ var _gfv3: BrainCloudS2SGlobalFileV3
 var _tree_id := ""
 var _file_id := ""
 var _file_version := 1
+# Unique per run so parallel runs on the same app don't collide.
+var _folder := "ut_" + Crypto.new().generate_random_bytes(6).hex_encode()
+var _renamed := _folder + "_renamed"
 
 func run(t: S2STestHelper) -> void:
 	_ctx = t.create_context()
 	await _ctx.authenticate()
 	_gfv3 = _ctx.get_global_file_v3()
-	await _cleanup_leftovers()
 
 	await test_get_global_file_list(t)
 	await test_lookup_folder(t)
@@ -32,6 +32,7 @@ func run(t: S2STestHelper) -> void:
 	await test_rename_folder(t)
 	await test_delete_global_files(t)
 	await test_delete_folder(t)
+	await _cleanup_leftovers()
 
 	_ctx.queue_free()
 
@@ -52,7 +53,7 @@ func test_lookup_folder(t: S2STestHelper) -> void:
 
 func test_create_folder(t: S2STestHelper) -> void:
 	t.begin_test("test_create_folder")
-	var result := await _gfv3.sys_create_folder(ROOT, -1, FOLDER, "S2S integration test folder", false)
+	var result := await _gfv3.sys_create_folder(ROOT, -1, _folder, "S2S integration test folder", false)
 	t.expect_status_ok(result)
 	_tree_id = String(result.get("data", {}).get("createdTreeId", ""))
 	t.expect_true(not _tree_id.is_empty(), "should return createdTreeId")
@@ -75,15 +76,15 @@ func test_get_file_info(t: S2STestHelper) -> void:
 
 func test_get_file_info_simple(t: S2STestHelper) -> void:
 	t.begin_test("test_get_file_info_simple")
-	t.expect_status_ok(await _gfv3.sys_get_file_info_simple("%s/%s" % [ROOT, FOLDER], FILE))
+	t.expect_status_ok(await _gfv3.sys_get_file_info_simple("%s/%s" % [ROOT, _folder], FILE))
 
 func test_check_filename_exists(t: S2STestHelper) -> void:
 	t.begin_test("test_check_filename_exists")
-	t.expect_status_ok(await _gfv3.sys_check_filename_exists("%s/%s" % [ROOT, FOLDER], FILE))
+	t.expect_status_ok(await _gfv3.sys_check_filename_exists("%s/%s" % [ROOT, _folder], FILE))
 
 func test_check_fullpath_filename_exists(t: S2STestHelper) -> void:
 	t.begin_test("test_check_fullpath_filename_exists")
-	t.expect_status_ok(await _gfv3.sys_check_fullpath_filename_exists("%s/%s/%s" % [ROOT, FOLDER, FILE]))
+	t.expect_status_ok(await _gfv3.sys_check_fullpath_filename_exists("%s/%s/%s" % [ROOT, _folder, FILE]))
 
 func test_get_global_cdn_url(t: S2STestHelper) -> void:
 	t.begin_test("test_get_global_cdn_url")
@@ -99,19 +100,19 @@ func test_move_global_file(t: S2STestHelper) -> void:
 
 func test_rename_folder(t: S2STestHelper) -> void:
 	t.begin_test("test_rename_folder")
-	t.expect_status_ok(await _gfv3.sys_rename_folder(_tree_id, -1, RENAMED))
+	t.expect_status_ok(await _gfv3.sys_rename_folder(_tree_id, -1, _renamed))
 
 func test_delete_global_files(t: S2STestHelper) -> void:
 	t.begin_test("test_delete_global_files")
-	t.expect_status_ok(await _gfv3.sys_delete_global_files(_tree_id, "%s/%s" % [ROOT, RENAMED], -1, true))
+	t.expect_status_ok(await _gfv3.sys_delete_global_files(_tree_id, "%s/%s" % [ROOT, _renamed], -1, true))
 
 func test_delete_folder(t: S2STestHelper) -> void:
 	t.begin_test("test_delete_folder")
-	t.expect_status_ok(await _gfv3.sys_delete_folder(_tree_id, "%s/%s" % [ROOT, RENAMED], -1, true))
+	t.expect_status_ok(await _gfv3.sys_delete_folder(_tree_id, "%s/%s" % [ROOT, _renamed], -1, true))
 
-# A run that died mid-sequence leaves the folder behind and CreateFolder would fail.
+# Not a test: removes this run's folder if a step failed before delete_folder.
 func _cleanup_leftovers() -> void:
-	for name in [FOLDER, RENAMED]:
+	for name in [_folder, _renamed]:
 		var path := "%s/%s" % [ROOT, name]
 		var found := await _gfv3.sys_lookup_folder(path)
 		var tree_id := String(found.get("data", {}).get("treeId", ""))
